@@ -13,7 +13,7 @@ from typing import Optional
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 
-from app.chains.rag_chain import build_rag_chain
+from app.chains.rag_chain import build_rag_chain, build_llm_only_chain
 from app.vectorstore.faiss_store import (
     build_vectorstore,
     save_vectorstore,
@@ -77,30 +77,52 @@ class ChatService:
 
     # ── Chat ──────────────────────────────────────────────────────────────────
 
-    def _get_chain(self, session_id: str):
-        if session_id not in self._chains:
-            if self._vectorstore is None:
-                raise ValueError(
-                    "Knowledge base is empty. Please upload files first."
-                )
+    def _get_rag_chain(self, session_id: str):
+        """Return (or build) the RAG chain for this session."""
+        key = f"rag_{session_id}"
+        if key not in self._chains:
             retriever = get_retriever(self._vectorstore, k=RETRIEVER_K)
-            self._chains[session_id] = build_rag_chain(retriever, session_id)
-        return self._chains[session_id]
+            self._chains[key] = build_rag_chain(retriever, session_id)
+        return self._chains[key]
+
+    def _get_llm_chain(self, session_id: str):
+        """Return (or build) the LLM-only chain for this session."""
+        key = f"llm_{session_id}"
+        if key not in self._chains:
+            self._chains[key] = build_llm_only_chain(session_id)
+        return self._chains[key]
 
     def chat(self, question: str, session_id: str) -> dict:
         """
-        Send *question* through the RAG chain and return a result dict:
+        Hybrid routing:
+          • Knowledge base loaded  → RAG chain (retrieval-augmented)
+          • No knowledge base      → LLM-only chain (general coding assistant)
+
+        Returns:
           {
             "answer": str,
             "source_documents": List[Document],
+            "mode": "rag" | "llm",
           }
         """
-        chain = self._get_chain(session_id)
-        result = chain.invoke({"question": question})
-        return {
-            "answer": result.get("answer", ""),
-            "source_documents": result.get("source_documents", []),
-        }
+        if self._vectorstore is not None:
+            # ── RAG mode ─────────────────────────────────────────────────────
+            chain = self._get_rag_chain(session_id)
+            result = chain.invoke({"question": question})
+            return {
+                "answer": result.get("answer", ""),
+                "source_documents": result.get("source_documents", []),
+                "mode": "rag",
+            }
+        else:
+            # ── LLM-only mode ─────────────────────────────────────────────────
+            chain = self._get_llm_chain(session_id)
+            result = chain.invoke({"question": question})
+            return {
+                "answer": result.get("text", ""),
+                "source_documents": [],
+                "mode": "llm",
+            }
 
     # ── Session helpers ───────────────────────────────────────────────────────
 

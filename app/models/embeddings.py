@@ -1,6 +1,6 @@
 """
 Custom LangChain Embeddings using microsoft/codebert-base.
-CodeBERT understands code tokens far better than generic text embeddings.
+Optimized version with batching + normalization.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from app.config.settings import CODEBERT_MODEL, EMBEDDING_DEVICE
 class CodeBERTEmbeddings(Embeddings):
     """
     LangChain-compatible embeddings using CodeBERT.
-    Mean-pools the last hidden state to produce a single 768-d vector.
+    Uses mean pooling + normalization.
     """
 
     def __init__(
@@ -27,32 +27,37 @@ class CodeBERTEmbeddings(Embeddings):
         device: str = EMBEDDING_DEVICE,
     ) -> None:
         self.device = device
+
         self.tokenizer = AutoTokenizer.from_pretrained(model_name)
         self.model = AutoModel.from_pretrained(model_name).to(device)
         self.model.eval()
 
-    # ── internal helper ───────────────────────────────────────────────────────
+    # ── internal helper ─────────────────────────────────────
     def _encode(self, texts: List[str]) -> List[List[float]]:
-        vectors: List[List[float]] = []
-        for text in texts:
-            encoded = self.tokenizer(
-                text,
-                return_tensors="pt",
-                truncation=True,
-                max_length=512,
-                padding=True,
-            ).to(self.device)
+        # Batch tokenize (FAST)
+        encoded = self.tokenizer(
+            texts,
+            return_tensors="pt",
+            truncation=True,
+            padding=True,
+            max_length=512,
+        )
 
-            with torch.no_grad():
-                output = self.model(**encoded)
+        # Move tensors to device
+        encoded = {k: v.to(self.device) for k, v in encoded.items()}
 
-            # mean-pool over token dimension → (1, 768)
-            embedding = output.last_hidden_state.mean(dim=1).squeeze()
-            vectors.append(embedding.cpu().numpy().tolist())
+        with torch.no_grad():
+            outputs = self.model(**encoded)
 
-        return vectors
+        # Mean pooling
+        embeddings = outputs.last_hidden_state.mean(dim=1)
 
-    # ── LangChain interface ───────────────────────────────────────────────────
+        # Normalize (IMPORTANT for FAISS similarity)
+        embeddings = torch.nn.functional.normalize(embeddings, p=2, dim=1)
+
+        return embeddings.cpu().numpy().tolist()
+
+    # ── LangChain interface ────────────────────────────────
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         return self._encode(texts)
 
