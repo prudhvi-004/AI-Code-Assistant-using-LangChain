@@ -4,7 +4,6 @@ Streamlit UI for the AI Code Assistant.
 
 from __future__ import annotations
 
-# Fix Python path
 import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
@@ -19,33 +18,28 @@ from app.services.chat_service import ChatService
 from app.config.settings import APP_TITLE, APP_ICON, SESSION_ID_DEFAULT
 
 
-# Page config
 st.set_page_config(
     page_title=APP_TITLE,
     page_icon=APP_ICON,
     layout="wide",
-    initial_sidebar_state="expanded",
 )
 
 
-# Initialize session state
-def _init_state() -> None:
+# Init state
+def _init_state():
     if "service" not in st.session_state:
         st.session_state.service = ChatService()
     if "session_id" not in st.session_state:
         st.session_state.session_id = SESSION_ID_DEFAULT
     if "messages" not in st.session_state:
         st.session_state.messages = []
-    if "ingested_files" not in st.session_state:
-        st.session_state.ingested_files = []
 
 
 _init_state()
+service = st.session_state.service
 
-service: ChatService = st.session_state.service
 
-
-# Sidebar
+# ================= SIDEBAR =================
 with st.sidebar:
     st.title(f"{APP_ICON} {APP_TITLE}")
     st.markdown("---")
@@ -59,9 +53,7 @@ with st.sidebar:
     )
 
     if st.button("Ingest files"):
-        if not uploaded:
-            st.warning("No files selected")
-        else:
+        if uploaded:
             for uf in uploaded:
                 suffix = Path(uf.name).suffix
 
@@ -71,13 +63,18 @@ with st.sidebar:
 
                 try:
                     service.ingest_file(tmp_path)
-                    st.session_state.ingested_files.append(uf.name)
                 except Exception as e:
-                    st.error(f"Error: {e}")
+                    st.error(str(e))
                 finally:
                     os.unlink(tmp_path)
 
             st.success("Files ingested!")
+
+    # ✅ STATUS
+    if service.has_knowledge_base:
+        st.success("✅ RAG Mode Enabled")
+    else:
+        st.info("ℹ️ LLM Mode (No KB)")
 
     st.markdown("---")
 
@@ -92,11 +89,9 @@ with st.sidebar:
         st.rerun()
 
 
-# Main UI
+# ================= MAIN =================
 st.title("AI Code Assistant")
 
-
-# Show chat history
 for msg in st.session_state.messages:
     if msg["role"] == "user":
         st.markdown(f"**You:** {msg['content']}")
@@ -104,18 +99,23 @@ for msg in st.session_state.messages:
         st.markdown(f"**AI:** {msg['content']}")
 
 
-# Chat input
+# ================= CHAT =================
 if prompt := st.chat_input("Ask your code..."):
-    if not service.has_knowledge_base:
-        st.warning("Upload files first")
+    st.session_state.messages.append({"role": "user", "content": prompt})
+
+    try:
+        result = service.chat(prompt, st.session_state.session_id)
+        answer = result.get("answer", "")
+        mode = result.get("mode", "llm")
+    except Exception as e:
+        import traceback
+        answer = f"❌ {str(e)}\n\n{traceback.format_exc()}"
+        mode = "error"
+
+    if mode == "rag":
+        answer = "📚 RAG Mode\n\n" + answer
     else:
-        st.session_state.messages.append({"role": "user", "content": prompt})
+        answer = "🤖 LLM Mode\n\n" + answer
 
-        try:
-            result = service.chat(prompt, st.session_state.session_id)
-            answer = result.get("answer", "No response")
-        except Exception as e:
-            answer = f"Error: {e}"
-
-        st.session_state.messages.append({"role": "assistant", "content": answer})
-        st.rerun()
+    st.session_state.messages.append({"role": "assistant", "content": answer})
+    st.rerun()
